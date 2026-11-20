@@ -267,7 +267,7 @@ function ContextMenuSubContent({ className, children, ...props }: ContextMenuSub
       <BaseContextMenu.Positioner
         side="inline-end"
         align="start"
-        sideOffset={12}
+        sideOffset={4}
         {...positioner}
         className={cn('isolate z-50', positioner.className as string | undefined)}
       >
