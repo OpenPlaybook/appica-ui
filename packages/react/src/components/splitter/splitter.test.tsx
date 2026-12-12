@@ -344,6 +344,70 @@ describe('Splitter', () => {
     expect(handle().style.transform).toBe('')
   })
 
+  it('auto mode stays live on light adjacent panels and defers on DOM-heavy adjacent panels per handle', async () => {
+    stubSize()
+    const onSizesChange = vi.fn()
+    const onSizesCommitted = vi.fn()
+    const user = userEvent.setup()
+
+    render(
+      <Splitter resizeMode="auto" defaultSizes={[25, 45, 30]} onSizesChange={onSizesChange} onSizesCommitted={onSizesCommitted}>
+        <SplitterPanel id="left">
+          <span>Light sidebar</span>
+        </SplitterPanel>
+        <SplitterHandle aria-label="Left handle" />
+        <SplitterPanel id="center">
+          <p>Short note</p>
+        </SplitterPanel>
+        <SplitterHandle aria-label="Right handle" />
+        <SplitterPanel id="right">
+          <table>
+            <tbody>
+              {Array.from({ length: 130 }, (_, row) => (
+                <tr key={row}>
+                  <td>{row}-a</td>
+                  <td>{row}-b</td>
+                  <td>{row}-c</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </SplitterPanel>
+      </Splitter>,
+    )
+
+    const leftHandle = screen.getByRole('separator', { name: 'Left handle' })
+    const rightHandle = screen.getByRole('separator', { name: 'Right handle' })
+
+    // Left handle borders two light panels -> resolves to live during drag.
+    await user.pointer([
+      { keys: '[MouseLeft>]', target: leftHandle, coords: { clientX: 50, clientY: 50 } },
+      { target: leftHandle, coords: { clientX: 70, clientY: 50 } },
+    ])
+    expect(leftHandle).toHaveAttribute('data-resize-mode', 'live')
+    expect(onSizesChange).toHaveBeenCalledTimes(1)
+    expect(leftHandle.style.transform).toBe('')
+    await user.pointer({ keys: '[/MouseLeft]', target: leftHandle })
+    expect(onSizesCommitted).toHaveBeenCalledTimes(1)
+
+    onSizesChange.mockClear()
+    onSizesCommitted.mockClear()
+
+    // Right handle borders heavy table panel (>= 1500 weighted cost) -> resolves to deferred during drag.
+    await user.pointer([
+      { keys: '[MouseLeft>]', target: rightHandle, coords: { clientX: 140, clientY: 50 } },
+      { target: rightHandle, coords: { clientX: 160, clientY: 50 } },
+    ])
+    expect(rightHandle).toHaveAttribute('data-resize-mode', 'deferred')
+    expect(onSizesChange).not.toHaveBeenCalled()
+    expect(rightHandle.style.transform).toBe('translateX(20px)')
+    await user.pointer({ keys: '[/MouseLeft]', target: rightHandle })
+    expect(onSizesChange).toHaveBeenCalledTimes(1)
+    expect(onSizesCommitted).toHaveBeenCalledTimes(1)
+    expect(rightHandle.style.transform).toBe('')
+    expect(rightHandle).toHaveAttribute('data-resize-mode', 'auto')
+  })
+
   it('drags the other way in a right-to-left layout, and along the height when vertical', async () => {
     stubSize()
     const user = userEvent.setup()

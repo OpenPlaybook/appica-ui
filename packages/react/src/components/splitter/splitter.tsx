@@ -5,8 +5,11 @@ import { useDirection } from '../../hooks/use-direction'
 import { cn } from '../../internal/utils'
 
 type SplitterOrientation = 'horizontal' | 'vertical'
-type SplitterResizeMode = 'live' | 'deferred'
+type SplitterResizeMode = 'live' | 'deferred' | 'auto'
+type ActiveResizeMode = 'live' | 'deferred'
 type ResizeTrigger = 'drag' | 'step'
+
+const AUTO_DEFER_LAYOUT_COST = 1500
 
 interface PanelConstraints {
   min: number
@@ -94,6 +97,28 @@ function sameIds(a: readonly string[], b: readonly string[]) {
 
 function isPanel(node: Element) {
   return node.getAttribute('data-slot') === 'splitter-panel'
+}
+
+function panelLayoutCost(panel: Element | null) {
+  if (!panel) return 0
+  return (
+    panel.getElementsByTagName('*').length +
+    (panel.getElementsByTagName('td').length + panel.getElementsByTagName('th').length) * 3
+  )
+}
+
+function adjacentPanels(handle: Element | null): [Element | null, Element | null] {
+  let prev = handle?.previousElementSibling ?? null
+  while (prev && !isPanel(prev)) prev = prev.previousElementSibling
+  let next = handle?.nextElementSibling ?? null
+  while (next && !isPanel(next)) next = next.nextElementSibling
+  return [prev, next]
+}
+
+function resolveDragResizeMode(mode: SplitterResizeMode, handle: Element | null): ActiveResizeMode {
+  if (mode !== 'auto') return mode
+  const [before, after] = adjacentPanels(handle)
+  return panelLayoutCost(before) + panelLayoutCost(after) >= AUTO_DEFER_LAYOUT_COST ? 'deferred' : 'live'
 }
 
 function normalizeSizes(input: readonly (number | undefined)[] | undefined, count: number): number[] {
@@ -201,7 +226,8 @@ interface SplitterProps extends React.ComponentPropsWithoutRef<'div'> {
   onSizesCommitted?: (sizes: number[]) => void
   /**
    * When panel widths update during a pointer drag. `'live'` resizes panels on every pointer move;
-   * `'deferred'` translates only the handle during drag and commits panel widths once on release.
+   * `'deferred'` translates only the handle during drag and commits panel widths once on release;
+   * `'auto'` picks `'deferred'` at pointer-down when the two adjacent panels are DOM-heavy and `'live'` otherwise.
    * @default 'live'
    */
   resizeMode?: SplitterResizeMode
@@ -426,6 +452,7 @@ interface SplitterHandleProps extends React.ComponentPropsWithoutRef<'div'> {
 
 interface DragState {
   pointerId: number
+  mode: ActiveResizeMode
   origin: number
   extent: number
   from: readonly number[]
@@ -452,6 +479,7 @@ function SplitterHandle({
   const dragRef = React.useRef<DragState | null>(null)
   const [domIndex, setDomIndex] = React.useState<number | null>(null)
   const [dragging, setDragging] = React.useState(false)
+  const [activeDragMode, setActiveDragMode] = React.useState<ActiveResizeMode | null>(null)
 
   React.useLayoutEffect(() => {
     if (!mounted) return
@@ -494,13 +522,16 @@ function SplitterHandle({
     if (event.defaultPrevented || !resizable || (event.pointerType === 'mouse' && event.button !== 0)) return
     const extent = api.measure()
     if (!extent) return
+    const dragMode = resolveDragResizeMode(resizeMode, handleRef.current)
     dragRef.current = {
       pointerId: event.pointerId,
+      mode: dragMode,
       origin: vertical ? event.clientY : event.clientX,
       extent,
       from: sizes,
       latest: null,
     }
+    setActiveDragMode(dragMode)
     setDragging(true)
     api.setDragging(true)
     try {
@@ -514,7 +545,7 @@ function SplitterHandle({
     if (!drag || drag.pointerId !== event.pointerId) return
     const delta = (((vertical ? event.clientY : event.clientX) - drag.origin) / drag.extent) * 100
     const target = (drag.from[index] ?? 0) + (!vertical && rtl ? -delta : delta)
-    if (resizeMode === 'deferred') {
+    if (drag.mode === 'deferred') {
       const next = api.preview(index, target, drag.from, drag.latest ?? drag.from)
       if (!next) return
       drag.latest = next
@@ -542,15 +573,16 @@ function SplitterHandle({
     const node = handleRef.current
     if (node) {
       node.style.transform = props.style?.transform ?? ''
-      if (resizeMode === 'deferred' && cancelled) {
+      if (drag.mode === 'deferred' && cancelled) {
         if (size === undefined) node.removeAttribute('aria-valuenow')
         else node.setAttribute('aria-valuenow', String(Math.round(size)))
       }
     }
+    setActiveDragMode(null)
     setDragging(false)
     api.setDragging(false)
     if (!drag.latest) return
-    if (resizeMode === 'deferred') {
+    if (drag.mode === 'deferred') {
       if (cancelled) return
       const committed = api.resize(index, drag.latest[index] ?? 0, 'drag', drag.from, drag.from)
       if (committed) api.commit(committed)
@@ -573,7 +605,7 @@ function SplitterHandle({
       aria-controls={ids[index]}
       data-slot="splitter-handle"
       data-orientation={orientation}
-      data-resize-mode={resizeMode}
+      data-resize-mode={dragging && activeDragMode ? activeDragMode : resizeMode}
       data-dragging={dragging ? '' : undefined}
       className={cn(handleClasses, className)}
       onKeyDown={handleKeyDown}
