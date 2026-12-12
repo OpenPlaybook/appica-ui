@@ -92,10 +92,10 @@ describe('ColorPicker', () => {
 
   it('takes the button shell off the trigger when flush', () => {
     const { rerender } = render(<ColorPicker data-testid="trigger" label="Fill" defaultValue="#3b82f6" />)
-    expect(trigger().className).toMatch(/\bpx-5\b/)
+    expect(trigger().className).toMatch(/\bpx-3\.5\b/)
 
     rerender(<ColorPicker data-testid="trigger" label="Fill" variant="flush" defaultValue="#3b82f6" />)
-    expect(trigger().className).not.toMatch(/\bpx-5\b/)
+    expect(trigger().className).not.toMatch(/\bpx-3\.5\b/)
     expect(trigger().className).toMatch(/\bp-0\b/)
     // Nothing to pull the swatch out of, so it keeps its own box.
     expect(triggerSwatch().className).not.toMatch(/-ms-/)
