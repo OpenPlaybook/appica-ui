@@ -247,6 +247,103 @@ describe('Splitter', () => {
     expect(handle()).not.toHaveAttribute('data-dragging')
   })
 
+  it('defers panel layout updates until pointer release in deferred mode', async () => {
+    stubSize()
+    const onSizesChange = vi.fn()
+    const onSizesCommitted = vi.fn()
+    const user = userEvent.setup()
+    renderSplitter(
+      { resizeMode: 'deferred', onSizesChange, onSizesCommitted },
+      { minSize: 20, maxSize: 75 },
+      { minSize: 20 },
+    )
+
+    expect(handle()).toHaveAttribute('data-resize-mode', 'deferred')
+
+    await user.pointer([
+      { keys: '[MouseLeft>]', target: handle(), coords: { clientX: 100, clientY: 50 } },
+      { target: handle(), coords: { clientX: 140, clientY: 50 } },
+      { target: handle(), coords: { clientX: 190, clientY: 50 } },
+    ])
+
+    // Panels stay untouched and callbacks stay quiet during drag; only handle translates (clamped to maxSize 75 => +50px).
+    expect(onSizesChange).not.toHaveBeenCalled()
+    expect(onSizesCommitted).not.toHaveBeenCalled()
+    expect(panel('first').style.flex).toBe(flex(50))
+    expect(panel('second').style.flex).toBe(flex(50))
+    expect(handle().style.transform).toBe('translateX(50px)')
+    expect(handle()).toHaveAttribute('aria-valuenow', '75')
+    expect(root()).toHaveAttribute('data-dragging')
+    expect(handle()).toHaveAttribute('data-dragging')
+
+    await user.pointer({ keys: '[/MouseLeft]', target: handle() })
+    expect(onSizesChange).toHaveBeenCalledExactlyOnceWith([75, 25])
+    expect(onSizesCommitted).toHaveBeenCalledExactlyOnceWith([75, 25])
+    expect(panel('first').style.flex).toBe(flex(75))
+    expect(panel('second').style.flex).toBe(flex(25))
+    expect(handle().style.transform).toBe('')
+    expect(root()).not.toHaveAttribute('data-dragging')
+    expect(handle()).not.toHaveAttribute('data-dragging')
+  })
+
+  it('reverts preview without committing when a deferred drag is cancelled', async () => {
+    stubSize()
+    const onSizesChange = vi.fn()
+    const onSizesCommitted = vi.fn()
+    const user = userEvent.setup()
+    renderSplitter({ resizeMode: 'deferred', onSizesChange, onSizesCommitted })
+
+    await user.pointer([
+      { keys: '[MouseLeft>]', target: handle(), coords: { clientX: 100, clientY: 50 } },
+      { target: handle(), coords: { clientX: 140, clientY: 50 } },
+    ])
+    expect(handle().style.transform).toBe('translateX(40px)')
+    expect(handle()).toHaveAttribute('aria-valuenow', '70')
+
+    handle().dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 1 }))
+    expect(onSizesChange).not.toHaveBeenCalled()
+    expect(onSizesCommitted).not.toHaveBeenCalled()
+    expect(panel('first').style.flex).toBe(flex(50))
+    expect(handle().style.transform).toBe('')
+    expect(handle()).toHaveAttribute('aria-valuenow', '50')
+  })
+
+  it('translates the handle along the right axis for RTL and vertical deferred drags', async () => {
+    stubSize()
+    const user = userEvent.setup()
+    const { unmount } = render(
+      <DirectionProvider dir="rtl">
+        <Splitter resizeMode="deferred">
+          <SplitterPanel id="rtl-a">A</SplitterPanel>
+          <SplitterHandle aria-label="Resize" />
+          <SplitterPanel id="rtl-b">B</SplitterPanel>
+        </Splitter>
+      </DirectionProvider>,
+    )
+
+    await user.pointer([
+      { keys: '[MouseLeft>]', target: handle(), coords: { clientX: 100, clientY: 50 } },
+      { target: handle(), coords: { clientX: 80, clientY: 50 } },
+    ])
+    expect(handle().style.transform).toBe('translateX(-20px)')
+    expect(handle()).toHaveAttribute('aria-valuenow', '60')
+    await user.pointer({ keys: '[/MouseLeft]', target: handle() })
+    expect(panel('rtl-a').style.flex).toBe(flex(60))
+    expect(handle().style.transform).toBe('')
+    unmount()
+
+    renderSplitter({ orientation: 'vertical', resizeMode: 'deferred' })
+    await user.pointer([
+      { keys: '[MouseLeft>]', target: handle(), coords: { clientX: 100, clientY: 50 } },
+      { target: handle(), coords: { clientX: 100, clientY: 65 } },
+    ])
+    expect(handle().style.transform).toBe('translateY(15px)')
+    expect(handle()).toHaveAttribute('aria-valuenow', '65')
+    await user.pointer({ keys: '[/MouseLeft]', target: handle() })
+    expect(panel('first').style.flex).toBe(flex(65))
+    expect(handle().style.transform).toBe('')
+  })
+
   it('drags the other way in a right-to-left layout, and along the height when vertical', async () => {
     stubSize()
     const user = userEvent.setup()

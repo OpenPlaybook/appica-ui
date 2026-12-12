@@ -5,7 +5,8 @@ import { useDirection } from '../../hooks/use-direction'
 import { cn } from '../../internal/utils'
 
 type SplitterOrientation = 'horizontal' | 'vertical'
-type ResizeMode = 'drag' | 'step'
+type SplitterResizeMode = 'live' | 'deferred'
+type ResizeTrigger = 'drag' | 'step'
 
 interface PanelConstraints {
   min: number
@@ -16,10 +17,16 @@ interface PanelConstraints {
 
 interface SplitterApi {
   register: (id: string, constraints: PanelConstraints) => () => void
+  preview: (
+    index: number,
+    target: number,
+    from: readonly number[],
+    current: readonly number[],
+  ) => number[] | null
   resize: (
     index: number,
     target: number,
-    mode: ResizeMode,
+    mode: ResizeTrigger,
     from: readonly number[],
     current: readonly number[],
   ) => number[] | null
@@ -31,6 +38,7 @@ interface SplitterApi {
 
 interface SplitterContextValue {
   orientation: SplitterOrientation
+  resizeMode: SplitterResizeMode
   keyboardStep: number
   sizes: readonly number[]
   ids: readonly (string | undefined)[]
@@ -110,12 +118,12 @@ function allows(c: PanelConstraints, size: number) {
   return isCollapsed(size, c) || (size > c.min - EPSILON && size < c.max + EPSILON)
 }
 
-function snapsShut(target: number, current: number, c: PanelConstraints, mode: ResizeMode) {
+function snapsShut(target: number, current: number, c: PanelConstraints, mode: ResizeTrigger) {
   if (!isCollapsed(current, c)) return mode === 'drag' && target < (c.collapsedSize + c.min) / 2
   return mode === 'drag' ? target < c.min : target <= current
 }
 
-function fit(target: number, current: number, c: PanelConstraints, mode: ResizeMode) {
+function fit(target: number, current: number, c: PanelConstraints, mode: ResizeTrigger) {
   if (c.collapsible && c.collapsedSize < c.min) {
     if (Math.abs(target - c.collapsedSize) < EPSILON || snapsShut(target, current, c, mode)) return c.collapsedSize
   }
@@ -128,7 +136,7 @@ function resizePair(
   index: number,
   target: number,
   constraints: readonly PanelConstraints[],
-  mode: ResizeMode,
+  mode: ResizeTrigger,
 ): number[] | null {
   const a = constraints[index]
   const b = constraints[index + 1]
@@ -192,6 +200,12 @@ interface SplitterProps extends React.ComponentPropsWithoutRef<'div'> {
   /** Fires once a drag ends or a key press settles, with the sizes landed on. */
   onSizesCommitted?: (sizes: number[]) => void
   /**
+   * When panel widths update during a pointer drag. `'live'` resizes panels on every pointer move;
+   * `'deferred'` translates only the handle during drag and commits panel widths once on release.
+   * @default 'live'
+   */
+  resizeMode?: SplitterResizeMode
+  /**
    * Percentage an arrow key moves a handle by.
    * @default 5
    */
@@ -200,6 +214,7 @@ interface SplitterProps extends React.ComponentPropsWithoutRef<'div'> {
 
 function Splitter({
   orientation = 'horizontal',
+  resizeMode = 'live',
   sizes: sizesProp,
   defaultSizes,
   onSizesChange,
@@ -258,6 +273,8 @@ function Splitter({
             return rest
           })
       },
+      preview: (index, target, from, current) =>
+        resizePair(from, current, index, target, latestRef.current.constraints, 'drag'),
       resize: (index, target, mode, from, current) => {
         const latest = latestRef.current
         const next = resizePair(from, current, index, target, latest.constraints, mode)
@@ -298,8 +315,8 @@ function Splitter({
   )
 
   const ctx = React.useMemo<SplitterContextValue>(
-    () => ({ orientation, keyboardStep, sizes, ids, constraints, mounted: panelIds !== null, api }),
-    [orientation, keyboardStep, sizes, ids, constraints, panelIds, api],
+    () => ({ orientation, resizeMode, keyboardStep, sizes, ids, constraints, mounted: panelIds !== null, api }),
+    [orientation, resizeMode, keyboardStep, sizes, ids, constraints, panelIds, api],
   )
 
   return (
@@ -380,8 +397,9 @@ function SplitterPanel({
 
 // The line is a pseudo-element that scales to 2px, so the handle keeps its 1px box and the panels never shift.
 const handleClasses = cn(
-  'group/splitter-handle outline-ring relative z-10 shrink-0 touch-none select-none focus-visible:outline-2',
+  'group/splitter-handle outline-ring relative z-10 shrink-0 touch-none select-none focus-visible:outline-2 data-dragging:z-50',
   'after:bg-border after:absolute after:inset-0 after:-z-1 after:transition-[scale] after:duration-250 motion-reduce:after:transition-none',
+  'data-[resize-mode=deferred]:data-dragging:after:bg-border-emphasis',
   'data-[orientation=horizontal]:hover:after:scale-x-200 data-[orientation=horizontal]:data-dragging:after:scale-x-200',
   'data-[orientation=vertical]:hover:after:scale-y-200 data-[orientation=vertical]:data-dragging:after:scale-y-200',
   'before:absolute data-[orientation=horizontal]:before:inset-y-0 data-[orientation=vertical]:before:inset-x-0',
@@ -425,7 +443,8 @@ function SplitterHandle({
   onPointerCancel,
   ...props
 }: SplitterHandleProps) {
-  const { orientation, keyboardStep, sizes, ids, constraints, mounted, api } = useSplitterContext('SplitterHandle')
+  const { orientation, resizeMode, keyboardStep, sizes, ids, constraints, mounted, api } =
+    useSplitterContext('SplitterHandle')
   const rtl = useDirection() === 'rtl'
   const vertical = orientation === 'vertical'
   const renderIndex = React.useContext(SplitterIndexContext)
@@ -495,20 +514,49 @@ function SplitterHandle({
     if (!drag || drag.pointerId !== event.pointerId) return
     const delta = (((vertical ? event.clientY : event.clientX) - drag.origin) / drag.extent) * 100
     const target = (drag.from[index] ?? 0) + (!vertical && rtl ? -delta : delta)
+    if (resizeMode === 'deferred') {
+      const next = api.preview(index, target, drag.from, drag.latest ?? drag.from)
+      if (!next) return
+      drag.latest = next
+      const nextSize = next[index] ?? 0
+      const movedPct = nextSize - (drag.from[index] ?? 0)
+      const offsetPx = (((!vertical && rtl ? -movedPct : movedPct) / 100) * drag.extent)
+      const node = handleRef.current
+      if (node) {
+        node.style.transform = vertical ? `translateY(${offsetPx}px)` : `translateX(${offsetPx}px)`
+        node.setAttribute('aria-valuenow', String(Math.round(nextSize)))
+      }
+      return
+    }
     const next = api.resize(index, target, 'drag', drag.from, drag.latest ?? drag.from)
     if (next) drag.latest = next
   }
 
-  const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+  const endDrag = (event: React.PointerEvent<HTMLDivElement>, cancelled = false) => {
     const drag = dragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
     dragRef.current = null
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
+    const node = handleRef.current
+    if (node) {
+      node.style.transform = props.style?.transform ?? ''
+      if (resizeMode === 'deferred' && cancelled) {
+        if (size === undefined) node.removeAttribute('aria-valuenow')
+        else node.setAttribute('aria-valuenow', String(Math.round(size)))
+      }
+    }
     setDragging(false)
     api.setDragging(false)
-    if (drag.latest) api.commit(drag.latest)
+    if (!drag.latest) return
+    if (resizeMode === 'deferred') {
+      if (cancelled) return
+      const committed = api.resize(index, drag.latest[index] ?? 0, 'drag', drag.from, drag.from)
+      if (committed) api.commit(committed)
+      return
+    }
+    api.commit(drag.latest)
   }
 
   return (
@@ -525,6 +573,7 @@ function SplitterHandle({
       aria-controls={ids[index]}
       data-slot="splitter-handle"
       data-orientation={orientation}
+      data-resize-mode={resizeMode}
       data-dragging={dragging ? '' : undefined}
       className={cn(handleClasses, className)}
       onKeyDown={handleKeyDown}
@@ -536,7 +585,7 @@ function SplitterHandle({
       }}
       onPointerCancel={(event) => {
         onPointerCancel?.(event)
-        endDrag(event)
+        endDrag(event, true)
       }}
     >
       {grip ? (
@@ -552,4 +601,4 @@ function SplitterHandle({
 }
 
 export { Splitter, SplitterPanel, SplitterHandle }
-export type { SplitterProps, SplitterPanelProps, SplitterHandleProps }
+export type { SplitterProps, SplitterPanelProps, SplitterHandleProps, SplitterResizeMode }
